@@ -1,0 +1,85 @@
+// Prisma schema for the payment processing system.
+//
+// Design notes:
+// - `Payment.idempotencyKey` is UNIQUE so duplicate POST /payments requests with
+//   the same key collapse to a single row. The `requestHash` column lets us
+//   detect "same key, different body" (treated as a 409 conflict).
+// - `Payment.version` is an optimistic-lock counter. Combined with the `status`
+//   guard in WHERE clauses, every state transition is an atomic CAS:
+//     UPDATE payments SET status=?, version=version+1
+//     WHERE id=? AND status=? AND version=?
+//   Returns row count 0 on conflict -> we throw InvalidStateTransitionError.
+// - `WebhookEvent.eventId` is UNIQUE so duplicate provider callbacks become
+//   no-ops at the database level (the insert simply fails).
+// - `PaymentAttempt` is append-only and gives us a full audit trail of every
+//   external gateway call (success, failure, or timeout).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+}
+
+model Payment {
+  id                   String        @id @default(uuid())
+  amount               Int
+  currency             String        @db.Char(3)
+  userId               String
+  status               PaymentStatus @default(PENDING)
+  retryCount           Int           @default(0)
+  version              Int           @default(0)
+  idempotencyKey       String        @unique
+  requestHash          String
+  gatewayTransactionId String?       @unique
+  failureReason        String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  attempts      PaymentAttempt[]
+  webhookEvents WebhookEvent[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("payments")
+}
+
+model PaymentAttempt {
+  id        String   @id @default(uuid())
+  paymentId String
+  attemptNo Int
+  status    String
+  response  Json?
+  latencyMs Int?
+  createdAt DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@map("payment_attempts")
+}
+
+model WebhookEvent {
+  id          String    @id @default(uuid())
+  eventId     String    @unique
+  paymentId   String
+  eventType   String
+  payload     Json
+  processed   Boolean   @default(false)
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@map("webhook_events")
+}
