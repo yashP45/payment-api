@@ -6,7 +6,19 @@ with exponential backoff, idempotent webhook handling, and a clean, modular layo
 
 > **Quick start for reviewers**
 >
-> - **Live API**: see [Deployment](#deployment) below — once deployed, hit it with the [curl examples](#api-quick-reference) or import the ready-made Postman collection from [`postman/`](postman/).
+> - **Live API**: <https://payment-api-h6ne.onrender.com>
+>   - Health: <https://payment-api-h6ne.onrender.com/health>
+>   - Swagger UI: <https://payment-api-h6ne.onrender.com/docs>
+> - **Smoke test in 30 seconds** (or import the ready-made Postman collection from [`postman/`](postman/)):
+>   ```bash
+>   curl -X POST https://payment-api-h6ne.onrender.com/payments \
+>     -H "Content-Type: application/json" \
+>     -H "Idempotency-Key: review-001" \
+>     -d '{"amount":1000,"currency":"INR","userId":"reviewer"}'
+>   # Wait ~3s, then GET the returned id:
+>   curl https://payment-api-h6ne.onrender.com/payments/<ID>
+>   ```
+>   *Note: free-tier services sleep after 15min of inactivity. First request takes ~30s; subsequent calls are fast.*
 > - **Run tests locally** (zero config, no Postgres/Redis install needed):
 >   ```bash
 >   npm install && npm test

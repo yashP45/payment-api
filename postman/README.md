@@ -11,9 +11,9 @@ In Postman: **File → Import** → drag both files into the dialog → click **
 
 ## Set the URL
 
-Open the environment, set `baseUrl`:
-- Local dev: `http://localhost:3000` (default)
-- Render: `https://YOUR-SERVICE.onrender.com`
+The environment ships pre-configured for the live deployment:
+- **Live (default)**: `https://payment-api-h6ne.onrender.com`
+- **Local dev**: a `baseUrl_local` variable is included (disabled by default). To swap, open the environment, disable the live `baseUrl`, and enable `baseUrl_local` (or just edit `baseUrl` directly to `http://localhost:3000`).
 
 ## Run
 

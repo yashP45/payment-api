@@ -8,10 +8,10 @@ info:
     asynchronous webhook processing.
 
 servers:
+  - url: https://payment-api-h6ne.onrender.com
+    description: Live demo (Render free tier - first call may cold-start)
   - url: http://localhost:3000
     description: Local development
-  - url: https://payment-api.onrender.com
-    description: Live demo (Render)
 
 tags:
   - name: Payments
