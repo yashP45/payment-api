@@ -1,4 +1,10 @@
-# Render Blueprint - one-click deploy of the web API and the worker.
+# Render Blueprint - single web service that runs BOTH the HTTP API and the
+# BullMQ worker in the same Node process. This fits Render's free tier
+# (background workers require a paid plan).
+#
+# For production at scale you'd split these into a Web Service + a Background
+# Worker on a paid plan; the codebase already has separate `npm run start`
+# and `npm run start:worker` entrypoints for that.
 #
 # Usage:
 #   1. Create a free Postgres database on Neon (https://neon.tech) and copy
@@ -7,15 +13,15 @@
 #      its rediss:// URL.
 #   3. Push this repo to GitHub.
 #   4. On Render, click "New > Blueprint" and select your repo.
-#   5. When prompted, paste DATABASE_URL and REDIS_URL into the env group.
-#   6. Render will build, run migrations, and start both services.
+#   5. When prompted, paste DATABASE_URL and REDIS_URL.
+#   6. Render will build, run migrations, and start the combined service.
 services:
   - type: web
     name: payment-api
     runtime: node
     plan: free
     buildCommand: npm ci && npm run build && npx prisma migrate deploy
-    startCommand: npm run start
+    startCommand: npm run start:all
     healthCheckPath: /health
     autoDeploy: true
     envVars:
@@ -25,25 +31,6 @@ services:
         value: info
       - key: PORT
         value: 10000
-      - fromGroup: payment-secrets
-
-  - type: worker
-    name: payment-worker
-    runtime: node
-    plan: free
-    buildCommand: npm ci && npm run build && npx prisma migrate deploy
-    startCommand: npm run start:worker
-    autoDeploy: true
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: LOG_LEVEL
-        value: info
-      - fromGroup: payment-secrets
-
-envVarGroups:
-  - name: payment-secrets
-    envVars:
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
