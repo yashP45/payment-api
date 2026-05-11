@@ -20,7 +20,10 @@ services:
     name: payment-api
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build && npx prisma migrate deploy
+    # --include=dev forces installation of devDependencies (TypeScript, @types/*, prisma CLI)
+    # which are required for the build but not at runtime. Necessary because we set
+    # NODE_ENV=production below, which would otherwise cause npm ci to omit them.
+    buildCommand: npm ci --include=dev && npm run build && npx prisma migrate deploy
     startCommand: npm run start:all
     healthCheckPath: /health
     autoDeploy: true
