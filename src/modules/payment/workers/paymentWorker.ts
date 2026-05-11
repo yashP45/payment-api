@@ -7,7 +7,7 @@ import { getPrisma } from '../../../common/prisma';
 import { InvalidStateTransitionError } from '../../../common/errors';
 import { PAYMENT_QUEUE_NAME, getPaymentDLQ } from '../queues/paymentQueue';
 import { createGatewayClient, type GatewayClient } from '../gateways/circuitBreaker';
-import { casUpdateStatus, findById } from '../repositories/paymentRepository';
+import { casUpdateStatus, findById, incrementRetryCount } from '../repositories/paymentRepository';
 import { createAttempt } from '../repositories/attemptRepository';
 import type { PaymentJobData } from '../types/payment.types';
 
@@ -60,25 +60,33 @@ export async function processPaymentJob(
 
   let processing;
   try {
-    processing = await casUpdateStatus(deps.prisma, {
-      id: payment.id,
-      expectedStatus: payment.status,
-      expectedVersion: payment.version,
-      newStatus: 'PROCESSING',
-      retryCountIncrement: payment.status === 'PROCESSING' ? 1 : 0,
-    });
+    if (payment.status === 'PENDING') {
+      processing = await casUpdateStatus(deps.prisma, {
+        id: payment.id,
+        expectedStatus: 'PENDING',
+        expectedVersion: payment.version,
+        newStatus: 'PROCESSING',
+      });
+      log.info({ event: 'payment.state_transition', from: 'PENDING', to: 'PROCESSING' });
+    } else {
+      // Retry path: BullMQ holds the job lock so we're the only worker on this
+      // payment. We just bump retryCount + version (atomic) and proceed.
+      processing = await incrementRetryCount(deps.prisma, payment.id, payment.version);
+      log.info(
+        { event: 'payment.retry', retryCount: processing.retryCount },
+        'Retrying payment - already in PROCESSING',
+      );
+    }
   } catch (err) {
     if (err instanceof InvalidStateTransitionError) {
       log.warn(
         { event: 'payment.cas_lost', err: err.message },
-        'Lost CAS race for PROCESSING transition - another worker is handling',
+        'Lost CAS race - another actor (webhook?) finalized this payment',
       );
       return;
     }
     throw err;
   }
-
-  log.info({ event: 'payment.state_transition', from: payment.status, to: 'PROCESSING' });
 
   const startedAt = Date.now();
   try {

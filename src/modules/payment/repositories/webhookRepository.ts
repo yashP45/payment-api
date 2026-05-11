@@ -19,35 +19,48 @@ export interface InsertWebhookResult {
 /**
  * Insert a webhook event keyed by `eventId` (UNIQUE).
  *
- * - First arrival -> insert, return `isDuplicate=false`.
- * - Re-delivery   -> P2002 unique violation, fetch the existing row, return
- *                    `isDuplicate=true`. The handler MUST treat this as a no-op.
+ * Implementation note: we use `createMany({ skipDuplicates: true })` rather
+ * than `try { create } catch P2002`. The latter would work in isolation, but
+ * inside a `prisma.$transaction(...)` it triggers Postgres error 25P02
+ * ("current transaction is aborted, commands ignored until end of transaction
+ * block") because the failed INSERT poisons the transaction. With
+ * `skipDuplicates`, Prisma emits `INSERT ... ON CONFLICT DO NOTHING`, which
+ * handles the conflict at the DB level without raising an error - keeping
+ * the transaction healthy.
+ *
+ * Returns:
+ *   - first arrival -> `isDuplicate=false`
+ *   - re-delivery   -> `isDuplicate=true` (handler MUST treat as no-op)
  */
 export async function insertUniqueOrIgnore(
   prisma: Tx,
   input: InsertWebhookInput,
 ): Promise<InsertWebhookResult> {
-  try {
-    const created = await prisma.webhookEvent.create({
-      data: {
+  const result = await prisma.webhookEvent.createMany({
+    data: [
+      {
         eventId: input.eventId,
         paymentId: input.paymentId,
         eventType: input.eventType,
         payload: input.payload as Prisma.InputJsonValue,
       },
-    });
-    return { event: created as WebhookEventRecord, isDuplicate: false };
-  } catch (err) {
-    if (isUniqueViolation(err)) {
-      const existing = await prisma.webhookEvent.findUnique({
-        where: { eventId: input.eventId },
-      });
-      if (existing) {
-        return { event: existing as WebhookEventRecord, isDuplicate: true };
-      }
-    }
-    throw err;
+    ],
+    skipDuplicates: true,
+  });
+
+  const event = await prisma.webhookEvent.findUnique({
+    where: { eventId: input.eventId },
+  });
+
+  if (!event) {
+    // Should be unreachable: createMany either inserted (count=1) or the row
+    // already existed (count=0), so the subsequent findUnique must hit a row.
+    throw new Error(
+      `WebhookEvent ${input.eventId} disappeared after insertUniqueOrIgnore`,
+    );
   }
+
+  return { event: event as WebhookEventRecord, isDuplicate: result.count === 0 };
 }
 
 export async function markProcessed(
@@ -58,10 +71,4 @@ export async function markProcessed(
     where: { eventId },
     data: { processed: true, processedAt: new Date() },
   });
-}
-
-function isUniqueViolation(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  const code = (err as { code?: string }).code;
-  return code === 'P2002';
 }

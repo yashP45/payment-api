@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { IdempotencyConflictError, InvalidStateTransitionError } from '../../../common/errors';
-import type { PaymentStatus } from '../stateMachine';
+import { assertTransition, type PaymentStatus } from '../stateMachine';
 import type { PaymentRecord } from '../types/payment.types';
 
 type PaymentClient = Pick<PrismaClient, 'payment'>;
@@ -111,6 +111,11 @@ export async function casUpdateStatus(
   prisma: Tx,
   input: CasUpdateInput,
 ): Promise<PaymentRecord> {
+  // Defense in depth: reject illegal transitions at the repository layer
+  // BEFORE issuing SQL. The DB-level CAS (status+version match) protects us
+  // against concurrent races; this guard protects us against bad code paths.
+  assertTransition(input.expectedStatus, input.newStatus);
+
   const data: Prisma.PaymentUpdateManyMutationInput = {
     status: input.newStatus,
     version: { increment: 1 },
@@ -147,6 +152,32 @@ export async function casUpdateStatus(
   }
 
   const updated = await prisma.payment.findUnique({ where: { id: input.id } });
+  return updated as PaymentRecord;
+}
+
+/**
+ * Increment retryCount without changing status. Used on BullMQ retry
+ * iterations when the payment is already PROCESSING from the first attempt.
+ *
+ * Still uses an atomic UPDATE with a version guard so a stale caller can't
+ * silently double-bump the counter.
+ */
+export async function incrementRetryCount(
+  prisma: Tx,
+  id: string,
+  expectedVersion: number,
+): Promise<PaymentRecord> {
+  const result = await prisma.payment.updateMany({
+    where: { id, version: expectedVersion },
+    data: { retryCount: { increment: 1 }, version: { increment: 1 } },
+  });
+  if (result.count === 0) {
+    throw new InvalidStateTransitionError(
+      `incrementRetryCount: stale version for payment ${id}`,
+      { id, expectedVersion },
+    );
+  }
+  const updated = await prisma.payment.findUnique({ where: { id } });
   return updated as PaymentRecord;
 }
 

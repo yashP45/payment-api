@@ -1,0 +1,80 @@
+# Render Blueprint - one-click deploy of the web API and the worker.
+#
+# Usage:
+#   1. Create a free Postgres database on Neon (https://neon.tech) and copy
+#      its pooled connection string.
+#   2. Create a free Redis instance on Upstash (https://upstash.com) and copy
+#      its rediss:// URL.
+#   3. Push this repo to GitHub.
+#   4. On Render, click "New > Blueprint" and select your repo.
+#   5. When prompted, paste DATABASE_URL and REDIS_URL into the env group.
+#   6. Render will build, run migrations, and start both services.
+services:
+  - type: web
+    name: payment-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build && npx prisma migrate deploy
+    startCommand: npm run start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: PORT
+        value: 10000
+      - fromGroup: payment-secrets
+
+  - type: worker
+    name: payment-worker
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build && npx prisma migrate deploy
+    startCommand: npm run start:worker
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - fromGroup: payment-secrets
+
+envVarGroups:
+  - name: payment-secrets
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: PAYMENT_MAX_ATTEMPTS
+        value: "3"
+      - key: PAYMENT_BACKOFF_MS
+        value: "1000"
+      - key: PAYMENT_JOB_TIMEOUT_MS
+        value: "30000"
+      - key: GATEWAY_PROB_SUCCESS
+        value: "0.7"
+      - key: GATEWAY_PROB_FAIL
+        value: "0.2"
+      - key: GATEWAY_PROB_TIMEOUT
+        value: "0.1"
+      - key: GATEWAY_LATENCY_MIN_MS
+        value: "100"
+      - key: GATEWAY_LATENCY_MAX_MS
+        value: "800"
+      - key: GATEWAY_TIMEOUT_THRESHOLD_MS
+        value: "5000"
+      - key: CB_TIMEOUT_MS
+        value: "6000"
+      - key: CB_ERROR_THRESHOLD_PCT
+        value: "50"
+      - key: CB_RESET_TIMEOUT_MS
+        value: "10000"
+      - key: CB_ROLLING_WINDOW_MS
+        value: "10000"
+      - key: RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_MAX
+        value: "100"

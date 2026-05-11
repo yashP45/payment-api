@@ -1,0 +1,248 @@
+openapi: 3.0.3
+info:
+  title: Payment Processing System
+  version: 1.0.0
+  description: |
+    Production-grade payment gateway simulation demonstrating idempotency,
+    retries with exponential backoff, atomic concurrency control, and
+    asynchronous webhook processing.
+
+servers:
+  - url: http://localhost:3000
+    description: Local development
+  - url: https://payment-api.onrender.com
+    description: Live demo (Render)
+
+tags:
+  - name: Payments
+    description: Create and inspect payments
+  - name: Webhooks
+    description: Provider callbacks
+  - name: System
+    description: Health and docs
+
+paths:
+  /payments:
+    post:
+      tags: [Payments]
+      summary: Create a payment (idempotent)
+      description: |
+        Creates a payment row in `PENDING` status and enqueues a BullMQ job
+        for the worker to process asynchronously.
+
+        Idempotency:
+        - The `Idempotency-Key` header is **required**.
+        - Sending the same key with the same body returns the existing payment with HTTP 200.
+        - Sending the same key with a different body returns HTTP 409.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 256
+          description: Client-supplied dedup key (e.g. UUID).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+            example:
+              amount: 1000
+              currency: INR
+              userId: user_123
+      responses:
+        '201':
+          description: Payment created and job enqueued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '200':
+          description: Idempotent replay - existing payment returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          description: Validation error or missing Idempotency-Key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Idempotency-Key reused with a different request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+
+  /payments/{id}:
+    get:
+      tags: [Payments]
+      summary: Get payment by id
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Payment with attempts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentDetailed'
+        '404':
+          description: Payment not found
+
+  /webhooks/payment:
+    post:
+      tags: [Webhooks]
+      summary: Provider callback (idempotent)
+      description: |
+        Idempotently apply a provider callback. Duplicate `eventId`s are
+        no-ops. Late callbacks against terminal payments are recorded but
+        do not change state. Conflicting callbacks (provider says SUCCESS
+        when we have FAILED) are logged and ignored.
+
+        ALWAYS returns HTTP 200 unless the body is invalid - this prevents
+        provider retry storms.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+            example:
+              eventId: evt_abc_123
+              paymentId: 123e4567-e89b-12d3-a456-426614174000
+              eventType: payment.succeeded
+              gatewayTransactionId: txn_xyz
+              payload: { amount: 1000 }
+      responses:
+        '200':
+          description: Webhook processed (or recognized as duplicate)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: boolean
+                  outcome:
+                    type: string
+                    enum: [applied, duplicate, no_op_terminal_conflict, no_op_already_processed]
+                  paymentStatus:
+                    $ref: '#/components/schemas/PaymentStatus'
+        '400':
+          description: Invalid webhook body
+        '404':
+          description: Payment not found
+
+  /health:
+    get:
+      tags: [System]
+      summary: Health check (DB + Redis)
+      responses:
+        '200':
+          description: All systems ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  db:     { type: string, example: ok }
+                  redis:  { type: string, example: ok }
+        '503':
+          description: One or more dependencies degraded
+
+components:
+  schemas:
+    CreatePaymentRequest:
+      type: object
+      required: [amount, currency, userId]
+      properties:
+        amount:
+          type: integer
+          description: Amount in minor units (e.g. paise/cents)
+          minimum: 1
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          example: INR
+        userId:
+          type: string
+
+    PaymentStatus:
+      type: string
+      enum: [PENDING, PROCESSING, SUCCESS, FAILED]
+
+    Payment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        amount: { type: integer }
+        currency: { type: string }
+        userId: { type: string }
+        status: { $ref: '#/components/schemas/PaymentStatus' }
+        retryCount: { type: integer }
+        idempotencyKey: { type: string }
+        gatewayTransactionId: { type: string, nullable: true }
+        failureReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    PaymentAttempt:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        attemptNo: { type: integer }
+        status: { type: string, enum: [SUCCESS, FAILED, TIMEOUT] }
+        latencyMs: { type: integer, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    PaymentDetailed:
+      allOf:
+        - $ref: '#/components/schemas/Payment'
+        - type: object
+          properties:
+            attempts:
+              type: array
+              items:
+                $ref: '#/components/schemas/PaymentAttempt'
+
+    WebhookEvent:
+      type: object
+      required: [eventId, paymentId, eventType]
+      properties:
+        eventId:
+          type: string
+          description: Provider-supplied dedup key
+        paymentId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum: [payment.succeeded, payment.failed]
+        gatewayTransactionId:
+          type: string
+        payload:
+          type: object
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object }

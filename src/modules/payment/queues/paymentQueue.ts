@@ -39,7 +39,14 @@ export function defaultJobOptions(): JobsOptions {
 }
 
 export async function enqueuePayment(paymentId: string): Promise<void> {
-  await getPaymentQueue().add('process-payment', { paymentId }, { jobId: `payment:${paymentId}` });
+  // jobId is the BullMQ dedup key. We derive it from paymentId so re-enqueue
+  // attempts for the same payment are idempotent at the queue level too.
+  // Note: BullMQ reserves ":" for Redis key namespacing, so we use "-".
+  await getPaymentQueue().add(
+    'process-payment',
+    { paymentId },
+    { jobId: `payment-${paymentId}` },
+  );
 }
 
 export async function closeQueues(): Promise<void> {

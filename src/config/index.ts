@@ -1,3 +1,9 @@
+// Load .env BEFORE we read any process.env values. dotenv is a no-op in
+// production environments where vars are already injected (e.g. Render env
+// groups), and a no-op during tests since setupEnv.ts seeds them directly.
+import * as dotenv from 'dotenv';
+dotenv.config({ quiet: true });
+
 import { z } from 'zod';
 
 const numberFromEnv = (defaultValue: number) =>
@@ -48,8 +54,16 @@ export type Config = z.infer<typeof ConfigSchema>;
 
 const parsed = ConfigSchema.safeParse(process.env);
 if (!parsed.success) {
+  const fieldErrors = parsed.error.flatten().fieldErrors;
   // eslint-disable-next-line no-console
-  console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
+  console.error(
+    '\n[config] Invalid environment configuration:\n' +
+      Object.entries(fieldErrors)
+        .map(([key, msgs]) => `  - ${key}: ${(msgs ?? []).join(', ')}`)
+        .join('\n') +
+      '\n\nMake sure you have a .env file at the project root (copy .env.example) ' +
+      'and that DATABASE_URL and REDIS_URL are set.\n',
+  );
   throw new Error('Invalid environment configuration');
 }
 
